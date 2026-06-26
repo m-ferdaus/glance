@@ -1,0 +1,19 @@
+# Core
+torch>=2.4
+transformers>=4.49
+qwen-vl-utils
+accelerate
+# Vision / video
+opencv-python
+pillow
+einops
+# Numerics / analysis
+numpy
+scipy
+pandas
+pyarrow
+matplotlib
+# Data download
+huggingface_hub
+# Optional: 4-bit / AWQ models
+# autoawq
