@@ -130,6 +130,86 @@ class QwenVideoRunner:
         return MCResult(pred=pred, correct=bool(correct), logits=scores,
                         n_frames=len(frames), vision_tokens=vis_tokens, extra=extra)
 
+    @staticmethod
+    def _retier(pil, tiers, base_tokens):
+        """Resize each frame so it costs `tier * base_tokens` vision tokens.
+
+        Qwen patches a frame into roughly (h/28)*(w/28) tokens, so scaling both
+        linear dimensions by sqrt(tier) scales the token count by tier. This is
+        how a multi-resolution policy (Q-Frame) is charged its real cost: the
+        processor then reports the actual token count, which is what we plot.
+        """
+        out = []
+        for im, t in zip(pil, tiers):
+            # tier 1.0 must cost EXACTLY what the baseline pipeline pays for this
+            # frame, which is its own size capped at base_tokens -- not the cap
+            # itself. Anchoring on the cap would silently inflate the multi-
+            # resolution policy's budget, since our frames sit well below it.
+            baseline_px = min(im.width * im.height, base_tokens * P)
+            scale = (float(t) * baseline_px / max(im.width * im.height, 1)) ** 0.5
+            w = max(28, int(round(im.width * scale / 28)) * 28)
+            h = max(28, int(round(im.height * scale / 28)) * 28)
+            out.append(im.resize((w, h)))
+        return out
+
+    @torch.no_grad()
+    def answer_mc_multires(self, frames, tiers, question, options, gold_idx=None,
+                           base_tokens=144, prefix=None) -> MCResult:
+        """Multiple-choice scoring where each frame carries its OWN resolution.
+
+        Frame-selection baselines spend a fixed number of tokens per frame;
+        Q-Frame instead varies resolution with query relevance, so it can cover
+        more frames for the same tokens. We pre-resize per frame and let the
+        processor count the tokens, so the reported cost is measured rather than
+        assumed and the comparison stays matched-budget on the token axis.
+        """
+        n = len(options)
+        letters = LETTERS[:n]
+        opt_txt = "\n".join(f"{L}. {o}" for L, o in zip(letters, options))
+        pre = (prefix + "\n") if prefix else ""
+        prompt = (f"{pre}{question}\nOptions:\n{opt_txt}\n"
+                  f"Answer with the letter of the correct option only.")
+        pil = self._retier(self._to_pil(frames), tiers, base_tokens)
+        content = [{"type": "image", "image": im} for im in pil]
+        content.append({"type": "text", "text": prompt})
+        text = self.processor.apply_chat_template(
+            [{"role": "user", "content": content}], tokenize=False,
+            add_generation_prompt=True)
+        inputs = self.processor(text=[text], images=pil, padding=True,
+                                return_tensors="pt", min_pixels=4 * P,
+                                max_pixels=int(max(tiers) * base_tokens * P) + P)
+        vis_tokens = int((inputs["input_ids"][0] == self.image_pad_id).sum().item())
+        inputs = inputs.to(self.device)
+        logits = self.model(**inputs).logits[0, -1].float()
+        scores = {}
+        for L in letters:
+            ids = self._letter_ids[L]
+            scores[L] = float(torch.logsumexp(logits[ids], dim=0)) if ids else -1e9
+        pred = max(scores, key=scores.get)
+        correct = (gold_idx is not None) and (letters.index(pred) == gold_idx)
+        return MCResult(pred=pred, correct=bool(correct), logits=scores,
+                        n_frames=len(frames), vision_tokens=vis_tokens,
+                        extra={"tiers": [float(t) for t in tiers]})
+
+    @torch.no_grad()
+    def answer_open(self, frames, question, max_pixels=FULL_MAXPIX,
+                    max_new_tokens=24, prefix=None):
+        """Free-form answer, no options. This is the open-ended counterpart of
+        answer_mc: the model has to produce the answer string rather than pick a
+        letter, so there is no option text for either the VLM or the selection
+        policy to exploit. Greedy decoding, short cap (answers are a few words).
+        Returns (text, vision_tokens)."""
+        pre = (prefix + "\n") if prefix else ""
+        prompt = (f"{pre}{question}\n"
+                  f"Answer in a few words, with no explanation.")
+        inputs, vis_tokens = self._build_inputs(frames, prompt, max_pixels)
+        out = self.model.generate(**inputs, max_new_tokens=max_new_tokens,
+                                  do_sample=False,
+                                  pad_token_id=self.processor.tokenizer.eos_token_id)
+        gen = out[0, inputs["input_ids"].shape[1]:]
+        txt = self.processor.tokenizer.decode(gen, skip_special_tokens=True).strip()
+        return txt, vis_tokens
+
     @torch.no_grad()
     def vision_tokens_for(self, frames, max_pixels=FULL_MAXPIX):
         """Cost-only: how many vision tokens these frames cost at this resolution

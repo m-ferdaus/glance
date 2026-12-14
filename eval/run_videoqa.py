@@ -17,6 +17,7 @@ import os
 import sys
 import json
 import time
+import zlib
 import argparse
 
 import numpy as np
@@ -67,6 +68,12 @@ def parse_args():
     ap.add_argument("--ctrl_ckpt", default=None, help="checkpoint for the learned 'learned' policy")
     ap.add_argument("--selector_ckpt", default=None, help="checkpoint for the 'trained' selector")
     ap.add_argument("--adaptive_tau", type=float, default=2.0, help="peakedness threshold for 'adaptive'")
+    ap.add_argument("--encoder", default="openai/clip-vit-large-patch14",
+                    help="frozen front-end scorer (sensitivity to the encoder)")
+    ap.add_argument("--fe_res", type=int, default=112,
+                    help="front-end input resolution (sensitivity knob)")
+    ap.add_argument("--shard", default=None,
+                    help="i/N: keep items[i::N]. Union over i covers the same set, so\n                          shards of one run can be merged and stay item-matched.")
     ap.add_argument("--out", default="results/nextqa_main")
     ap.add_argument("--limit_decode_sec", type=float, default=0)
     return ap.parse_args()
@@ -94,6 +101,10 @@ def main():
                              task_types=a.task_types.split(",") if a.task_types else None)
     else:
         items = ds["loader"](parquet, video_dir, n=a.n, seed=a.seed)
+    if a.shard:
+        i, N = (int(x) for x in a.shard.split("/"))
+        items = items[i::N]
+        print(f"[shard] {i}/{N} -> {len(items)} questions", flush=True)
     print(f"[data] {len(items)} questions | policies={pols} budgets={budgets} "
           f"| max_pixels_tokens={a.max_pixels_tokens}", flush=True)
     if not items:
@@ -117,7 +128,7 @@ def main():
     embedder = None
     if not a.no_emb:
         from src.frontend import FrameEmbedder
-        embedder = FrameEmbedder(device="cuda")
+        embedder = FrameEmbedder(model_id=a.encoder, device="cuda", image_size=a.fe_res)
 
     rec_path = os.path.join(a.out, "records.jsonl")
     fout = open(rec_path, "w")
@@ -145,11 +156,19 @@ def main():
             drift = color_hist_drift(frames)
             query_emb = None
         ctx = {"T": T, "motion": motion, "drift": drift, "emb": emb,
-               "query_emb": query_emb}
+               "query_emb": query_emb,
+               # stable per-question draw for the random baseline
+               "rng_seed": zlib.crc32(f"{it['video_id']}:{it['qid']}".encode())}
         peak = P.relevance_peakedness(ctx)
 
+        # The VLM's answer depends only on (question, frames), so policies that
+        # pick the SAME frame indices (the AKS threshold family at low K, every
+        # top-relevance rule at K=1) share one forward pass. Pure caching: each
+        # policy's record is identical to what a separate forward would write.
+        vlm_cache = {}
         for K in budgets:
             for pol in pols:
+                tiers = None
                 if pol == "learned":
                     idx = ctrl.select_score(ctx, K, device="cpu")   # budget-matched top-K by learned score
                 elif pol == "learned_adaptive":
@@ -158,11 +177,23 @@ def main():
                     idx = selector.select(ctx, K)                   # SeViLA-style trained selector
                 elif pol == "adaptive":
                     idx = P.select(pol, ctx, K, tau=a.adaptive_tau)
+                elif pol == "qframe":
+                    # multi-resolution: the budget is in TOKENS, not frames
+                    idx, tiers = P.select_qframe(ctx, K)
                 else:
                     idx = P.select(pol, ctx, K)
+                tiers = tiers if pol == "qframe" else None
                 sel = [frames[i] for i in idx]
-                r = runner.answer_mc(sel, it["question"], it["options"],
-                                     gold_idx=it["gold"], max_pixels=max_pixels)
+                if tiers is not None:
+                    r = runner.answer_mc_multires(
+                        sel, tiers, it["question"], it["options"],
+                        gold_idx=it["gold"], base_tokens=a.max_pixels_tokens)
+                else:
+                    ck = tuple(int(i) for i in idx)
+                    if ck not in vlm_cache:
+                        vlm_cache[ck] = runner.answer_mc(sel, it["question"], it["options"],
+                                                         gold_idx=it["gold"], max_pixels=max_pixels)
+                    r = vlm_cache[ck]
                 fout.write(json.dumps(dict(
                     qid=it["qid"], video_id=it["video_id"], qtype=it["qtype"],
                     group=it["group"], gold=it["gold"], pool_T=T,

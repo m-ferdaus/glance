@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+message: "If you use this code or the needle-in-a-haystack protocol, please cite the paper below."
+title: "Frames Are Not Free: Auditing the Cost of Question-Conditioned Frame Selection for Video VLMs"
+type: software
+license: MIT
+repository-code: "https://github.com/m-ferdaus/glance"
+authors:
+  - family-names: Ferdaus
+    given-names: Md Meftahul
+  - family-names: Sarkar
+    given-names: Md Rasel
+  - family-names: Dam
+    given-names: Tanmoy
+  - family-names: Anavatti
+    given-names: Sreenatha
+preferred-citation:
+  type: conference-paper
+  title: "Frames Are Not Free: Auditing the Cost of Question-Conditioned Frame Selection for Video VLMs"
+  authors:
+    - family-names: Ferdaus
+      given-names: Md Meftahul
+    - family-names: Sarkar
+      given-names: Md Rasel
+    - family-names: Dam
+      given-names: Tanmoy
+    - family-names: Anavatti
+      given-names: Sreenatha
+  collection-title: "Proceedings of the IEEE/CVF Winter Conference on Applications of Computer Vision (WACV)"
+  year: 2027

@@ -1,0 +1,6 @@
+# Rebuilding the tables, statistics and figures from results/ (CPU only).
+# Output is identical with numpy 1.24 / scipy 1.9 / matplotlib 3.9 as well.
+numpy==2.2.6
+scipy==1.15.3
+matplotlib==3.10.9
+pillow==12.2.0

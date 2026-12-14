@@ -1,19 +1,12 @@
-# Core
-torch>=2.4
-transformers>=4.49
-qwen-vl-utils
-accelerate
-# Vision / video
-opencv-python
-pillow
-einops
-# Numerics / analysis
-numpy
-scipy
-pandas
-pyarrow
-matplotlib
-# Data download
-huggingface_hub
-# Optional: 4-bit / AWQ models
-# autoawq
+# Full pipeline (GPU). Versions of the environment that produced the reported runs:
+# Python 3.10, CUDA 12.6, NVIDIA A100 80GB.
+torch==2.7.1
+torchvision==0.22.1
+transformers==4.55.4
+accelerate==1.14.0
+opencv-python-headless==4.13.0.92
+av==17.1.0               # scripts/probe_format.py only
+pandas==2.3.3
+pyarrow==24.0.0
+huggingface_hub==0.36.2
+-r requirements-analysis.txt

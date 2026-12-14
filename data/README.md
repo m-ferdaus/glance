@@ -5,8 +5,10 @@ source into the layout the loaders expect. All loaders resolve a video by matchi
 its id against files found recursively under the dataset directory, so the exact
 sub-folder structure does not matter.
 
-The streaming **needle-in-a-haystack** benchmark introduced in the paper needs no
-extra download: `eval/run_needle.py` constructs it on the fly from NExT-QA.
+The streaming **needle-in-a-haystack** protocol needs no extra download:
+`eval/run_needle.py` builds it on the fly from NExT-QA clips. The look-alike and
+question-hard distractor variants also read the per-video CLIP embeddings shipped in
+`results/video_emb/`.
 
 ## NExT-QA (multiple-choice)
 ```python
@@ -32,7 +34,7 @@ hf_hub_download("lmms-lab/Video-MME", "videomme/test-00000-of-00001.parquet",
 # videos in videos_chunked_*.zip; unzip under data/videomme/  ->  data/videomme/data/<videoID>.mp4
 ```
 
-## MLVU (dev, with answers; we use the real `needle` task)
+## MLVU (dev, with answers; we use the localizable tasks: needle, count, order, anomaly_reco)
 ```python
 hf_hub_download("sy1998/MLVU_dev", "mlvu/test-00000-of-00001.parquet",
                repo_type="dataset", local_dir="data/mlvu_dev")

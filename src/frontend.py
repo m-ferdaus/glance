@@ -16,9 +16,23 @@ from transformers import CLIPModel, CLIPImageProcessor, CLIPTokenizerFast
 
 
 class FrameEmbedder:
+    """Frozen image-text front-end. The encoder is swappable so the paper can
+    report how much of the result depends on this particular scorer: CLIP-ViT-L
+    is the default, CLIP-ViT-B/32 a weaker/cheaper one, and SigLIP a different
+    pretraining objective entirely."""
+
     def __init__(self, model_id="openai/clip-vit-large-patch14", device="cuda",
                  dtype=torch.float16, image_size=112):
         self.device = device
+        self.is_siglip = "siglip" in model_id.lower()
+        if self.is_siglip:
+            from transformers import AutoModel, AutoProcessor
+            self.ap = AutoProcessor.from_pretrained(model_id)
+            # SigLIP's processor is fixed-resolution; keep its native size
+            self.model = AutoModel.from_pretrained(model_id, torch_dtype=dtype).to(device).eval()
+            self.proc = self.ap.image_processor
+            self.tok = self.ap.tokenizer
+            return
         self.proc = CLIPImageProcessor.from_pretrained(model_id)
         # low-res to keep the front-end cheap
         self.proc.size = {"shortest_edge": image_size}
@@ -36,7 +50,9 @@ class FrameEmbedder:
             px = px.to(self.device, dtype=self.model.dtype)
             # interpolate_pos_encoding lets us run CLIP below its native 224px,
             # keeping the front-end a fraction of a full Qwen2-VL vision pass.
-            e = self.model.get_image_features(pixel_values=px, interpolate_pos_encoding=True)
+            e = (self.model.get_image_features(pixel_values=px) if self.is_siglip
+                 else self.model.get_image_features(pixel_values=px,
+                                                    interpolate_pos_encoding=True))
             embs.append(e.float().cpu().numpy())
         return np.concatenate(embs, 0) if embs else np.zeros((0, 768), np.float32)
 
@@ -46,8 +62,9 @@ class FrameEmbedder:
         Used for the question-conditioned relevance policy."""
         if isinstance(texts, str):
             texts = [texts]
-        t = self.tok(texts, padding=True, truncation=True, max_length=77,
-                     return_tensors="pt").to(self.device)
+        kw = dict(padding="max_length", truncation=True, max_length=64) if self.is_siglip \
+            else dict(padding=True, truncation=True, max_length=77)
+        t = self.tok(texts, return_tensors="pt", **kw).to(self.device)
         e = self.model.get_text_features(**t)
         return e.float().cpu().numpy()
 
